@@ -58,3 +58,16 @@ def test_delete(c):
     assert c.delete(f"/api/polls/{p['id']}").status_code == 200
     assert c.get(f"/api/polls/{p['id']}").status_code == 404
     assert c.delete(f"/api/polls/{p['id']}").status_code == 404
+
+
+def test_poll_labels_are_never_silently_rewritten(c):
+    for options in ["abc", [None, "yes"], ["a" * 60 + "1", "a" * 60 + "2"]]:
+        r = c.post("/api/polls", json={"question": "Which one?", "options": options})
+        assert r.status_code == 400
+    assert c.get("/api/polls").get_json() == []
+
+
+def test_vote_needs_a_real_option_id(c):
+    pid = mk(c).get_json()["id"]
+    for invalid in [True, 2**80, [], None]:
+        assert c.post(f"/api/polls/{pid}/vote", json={"option_id": invalid, "voter": "sample"}).status_code == 400

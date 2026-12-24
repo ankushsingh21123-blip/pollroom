@@ -4,6 +4,7 @@ Create a poll with 2-6 options, vote once per voter name, see live percentages.
 Synthetic demo only, no accounts. AI-assisted practice project.
 """
 import os
+import tempfile
 import sqlite3
 from flask import Flask, g, jsonify, request, Response
 from page import PAGE
@@ -11,7 +12,7 @@ from page import PAGE
 
 def create_app(db_path=None):
     app = Flask(__name__)
-    app.config["DB_PATH"] = db_path or os.environ.get("POLLROOM_DB", "/tmp/pollroom.db")
+    app.config["DB_PATH"] = db_path or os.environ.get("POLLROOM_DB", os.path.join(tempfile.gettempdir(), "pollroom.db"))
 
     def db():
         if "db" not in g:
@@ -58,9 +59,16 @@ def create_app(db_path=None):
 
     @app.post("/api/polls")
     def create_poll():
-        d = request.get_json(silent=True) or {}
-        q = str(d.get("question", "")).strip()
-        labels = [str(x).strip() for x in d.get("options", []) if str(x).strip()]
+        d = request.get_json(silent=True)
+        if not isinstance(d, dict):
+            return err("expected a JSON object")
+        q = d["question"].strip() if isinstance(d.get("question"), str) else ""
+        options = d.get("options")
+        if not isinstance(options, list) or not all(isinstance(x, str) for x in options):
+            return err("options must be a list of text labels")
+        labels = [x.strip() for x in options if x.strip()]
+        if any(len(label) > 60 for label in labels):
+            return err("each option must fit in 60 characters")
         if not q or len(q) > 120:
             return err("question required (max 120 chars)")
         if len(set(labels)) != len(labels):
@@ -69,7 +77,7 @@ def create_app(db_path=None):
             return err("2 to 6 options required")
         cur = db().execute("INSERT INTO polls(question) VALUES (?)", (q,))
         for l in labels:
-            db().execute("INSERT INTO options(poll_id,label) VALUES (?,?)", (cur.lastrowid, l[:60]))
+            db().execute("INSERT INTO options(poll_id,label) VALUES (?,?)", (cur.lastrowid, l))
         db().commit()
         return jsonify(view(db().execute("SELECT * FROM polls WHERE id=?", (cur.lastrowid,)).fetchone())), 201
 
@@ -80,13 +88,20 @@ def create_app(db_path=None):
 
     @app.post("/api/polls/<int:pid>/vote")
     def vote(pid):
+        # Keep the poll and its options stable until this ballot commits.
+        db().execute("BEGIN IMMEDIATE")
         p = db().execute("SELECT * FROM polls WHERE id=?", (pid,)).fetchone()
         if not p:
             return err("not found", 404)
-        d = request.get_json(silent=True) or {}
-        voter = str(d.get("voter", "")).strip()
+        d = request.get_json(silent=True)
+        if not isinstance(d, dict):
+            return err("expected a JSON object")
+        voter = d["voter"].strip() if isinstance(d.get("voter"), str) else ""
         if not voter or len(voter) > 30:
             return err("voter name required (max 30 chars)")
+        option_id = d.get("option_id")
+        if type(option_id) is not int or not 0 < option_id < 2**63:
+            return err("invalid option")
         ok = db().execute("SELECT 1 FROM options WHERE id=? AND poll_id=?", (d.get("option_id"), pid)).fetchone()
         if not ok:
             return err("invalid option")
